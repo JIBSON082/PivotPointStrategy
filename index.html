@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -65,12 +64,13 @@ function sessions(bars){
   const S=[];
   for(const b of bars){
     if(b.t.slice(11,13)==='17')continue;
-    const k=keyOf(b.t);
+    const k=keyOf(b.t),day=new Date(k).getUTCDay();
+    if(day===0||day===6)continue;
     let s=S[S.length-1];
     if(!s||s.k!==k){s={k,h:b.h,l:b.l,bars:[]};S.push(s)}
     s.h=Math.max(s.h,b.h);s.l=Math.min(s.l,b.l);s.c=b.c;s.bars.push(b);
   }
-  return S.filter((s,i)=>s.bars.length>=20||i===S.length-1);
+  return S.filter((s,i)=>i===S.length-1||(s.bars.length>=20&&s.h-s.l>s.c*0.002));
 }
 function signal(S,i,o){
   if(i<8)return null;
@@ -149,7 +149,7 @@ $('live').onclick=()=>guard(async()=>{
   $('ticket').textContent='Checking…';
   const S=sessions(await fetchBars($('key').value.trim(),fmt(ms(nyNow())-25*864e5).slice(0,10)));
   const g=signal(S,S.length-1,opts());
-  $('ticket').textContent=g&&g.date===keyOf(nyNow())?text(g):'Today’s signal is not ready. It appears after 6:45 pm New York, Sunday to Thursday.';
+  $('ticket').textContent=g&&g.date===keyOf(nyNow())?text(g)+(ms(nyNow())-ms(S[S.length-1].bars[g.at].t)>36e5?'\nOld signal: entry time has passed. Do not enter now.':''):'Today’s signal is not ready. It appears after 6:45 pm New York, Sunday to Thursday.';
 });
 $('test').onclick=()=>guard(async()=>{
   await push($('topic').value.trim(),'Test alert. Your phone is connected.');
