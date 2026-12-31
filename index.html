@@ -1,7 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gold Pivot Lab</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EURUSD 20 EMA Lab</title>
 <style>
 :root{color-scheme:light dark;--bg:#eef1f0;--card:#fff;--ink:#14252b;--mute:#5b6d72;--gold:#a87b12;--up:#17795a;--dn:#b53a36}
 @media(prefers-color-scheme:dark){:root{--bg:#0e1b20;--card:#16282f;--ink:#e8efee;--mute:#93a7ab;--gold:#e0b44c;--up:#4cc79c;--dn:#f0807a}}
@@ -16,149 +14,92 @@ button{background:var(--gold);color:var(--bg);border:0;font-weight:700;margin-to
 #ticket{border-left:5px solid var(--gold);white-space:pre-line;margin-top:10px}
 .w{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}td,th{padding:5px;text-align:right;border-bottom:1px solid #8884}
 svg{width:100%;height:180px;background:var(--card)}
+nav{display:flex;gap:8px;margin-bottom:12px}nav a{flex:1;text-align:center;padding:8px;border:1px solid var(--gold);border-radius:6px;color:var(--ink);text-decoration:none}nav a[aria-current]{background:var(--gold);color:var(--bg)}
 </style></head><body>
-<h1>Gold Pivot Lab</h1>
-<p>XAUUSD 15-minute pivot strategy. Enter 6:45 pm New York, exit by noon.</p>
+<nav><a href="index.html">Gold pivot</a><a href="forex.html" aria-current="page">EURUSD 20 EMA</a></nav>
+<h1>EURUSD 20 EMA Lab</h1>
+<p>1-hour rejection candle in line with the 20 EMA. Exits are checked on 5-minute candles.</p>
 <div class="g">
 <label>Twelve Data API key<input id="key" type="password"></label>
-<label>ntfy topic (keep it secret)<input id="topic"></label>
-<label>Direction<select id="dir"><option value="both">Buys and sells</option><option value="long">Buys only</option><option value="short">Sells only</option></select></label>
-<label>Stop, % of previous range<input id="stop" type="number" value="55"></label>
-<label>Target, × stop<input id="rr" type="number" value="3" step="0.5"></label>
+<label>Period<select id="years"><option value="1">Last 1 year</option><option value="2">Last 2 years</option><option value="3">Last 3 years</option></select></label>
+<label>Stop, pips<input id="stop" type="number" value="5"></label>
+<label>Target, × stop<select id="rr"><option>1</option><option>2</option><option>3</option></select></label>
+<label>Spread and commission, pips<input id="cost" type="number" value="1" step="0.1"></label>
+<label>Minimum wick, % of candle<input id="wick" type="number" value="50"></label>
 <label>Risk per trade, %<input id="risk" type="number" value="0.5" step="0.25"></label>
-<label>Spread and costs, $<input id="cost" type="number" value="0.4" step="0.1"></label>
 </div>
-<label><input id="sma" type="checkbox" checked> 9-day SMA filter</label>
-<label><input id="piv" type="checkbox" checked> Pivot filter</label>
-<label>Period<select id="years"><option value="1">Last 1 year</option><option value="2">Last 2 years</option><option value="3" selected>Last 3 years</option></select></label>
+<label><input id="htf" type="checkbox"> Also follow the daily trend</label>
 <button id="run">Run backtest</button>
-<label>Or load a CSV instead (time, open, high, low, close)<input id="csv" type="file" accept=".csv,.txt"></label>
-<label>Hours to add to CSV times to get New York time<input id="shift" type="number" value="0"></label>
-<p id="msg" role="status"></p>
-<div id="out"></div>
-<h2>Today’s setup and alerts</h2>
-<button id="live">Check today’s signal</button>
-<button id="test">Send test alert to phone</button>
-<div id="ticket" class="c">No signal checked yet.</div>
+<button id="live">Check the last closed hour</button>
+<p id="msg" role="status"></p><div id="out"></div>
 <script>
-/*CORE*/
-const ms=s=>Date.parse(s.replace(' ','T')+'Z');
-const fmt=t=>new Date(t).toISOString().slice(0,19).replace('T',' ');
-const nyNow=()=>new Date().toLocaleString('sv-SE',{timeZone:'America/New_York'});
-const keyOf=t=>fmt(ms(t)+252e5).slice(0,10);
-async function fetchBars(key,since,note){
-  let all=new Map(),end='';
-  for(let n=0;n<30;n++){
-    const u='https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=5000&timezone=America/New_York&apikey='+encodeURIComponent(key)+(end?'&end_date='+encodeURIComponent(end):'');
-    const d=await (await fetch(u)).json();
-    if(d.code===429&&!/day/i.test(d.message)){if(note)note('Free plan limit reached. Waiting one minute, keep this page open…');await new Promise(r=>setTimeout(r,61e3));continue}
+const $=id=>document.getElementById(id),say=t=>$('msg').textContent=t;
+const ms=s=>Date.parse(s.replace(' ','T')+'Z'),fmt=t=>new Date(t).toISOString().slice(0,19).replace('T',' ');
+const nyNow=()=>ms(new Date().toLocaleString('sv-SE',{timeZone:'America/New_York'}));
+try{$('key').value=localStorage.getItem('key')||''}catch(e){}
+$('key').onchange=()=>{try{localStorage.setItem('key',$('key').value.trim())}catch(e){}};
+async function load(days){
+  const all=new Map(),since=fmt(nyNow()-days*864e5);let end='';
+  for(let n=0;n<80;n++){
+    const d=await (await fetch('https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=5min&outputsize=5000&timezone=America/New_York&apikey='+encodeURIComponent($('key').value.trim())+(end?'&end_date='+encodeURIComponent(end):''))).json();
+    if(d.code===429&&!/day/i.test(d.message)){say('Free plan limit reached. Waiting one minute, keep this page open…');await new Promise(r=>setTimeout(r,61e3));continue}
     if(!d.values){if(all.size&&d.code!==429)break;throw Error(d.message||'No data returned')}
     const size=all.size;
     for(const v of d.values)all.set(v.datetime,{t:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close});
     end=d.values[d.values.length-1].datetime;
-    if(note)note('Loaded '+all.size+' candles…');
-    if(end.slice(0,10)<=since||all.size===size)break;
+    say('Loaded '+all.size+' candles, back to '+end.slice(0,10)+'…');
+    if(end<=since||all.size===size)break;
   }
-  const now=ms(nyNow());
-  return [...all.values()].filter(b=>ms(b.t)+9e5<=now).sort((a,b)=>a.t<b.t?-1:1);
+  return [...all.values()].filter(b=>{const d=new Date(ms(b.t)),w=d.getUTCDay(),h=d.getUTCHours();return w!==6&&!(w===5&&h>=17)&&!(w===0&&h<17)&&ms(b.t)+3e5<=nyNow()}).sort((a,b)=>a.t<b.t?-1:1);
 }
-function sessions(bars){
-  const S=[];
-  for(const b of bars){
-    if(b.t.slice(11,13)==='17')continue;
-    const k=keyOf(b.t),day=new Date(k).getUTCDay();
-    if(day===0||day===6)continue;
-    let s=S[S.length-1];
-    if(!s||s.k!==k){s={k,h:b.h,l:b.l,bars:[]};S.push(s)}
-    s.h=Math.max(s.h,b.h);s.l=Math.min(s.l,b.l);s.c=b.c;s.bars.push(b);
-  }
-  return S.filter((s,i)=>i===S.length-1||(s.bars.length>=20&&s.h-s.l>s.c*0.002));
-}
-function signal(S,i,o){
-  if(i<8)return null;
-  const p=S[i-1],at=S[i].bars.findIndex(b=>b.t.slice(11,16)==='18:30');
-  if(at<0)return null;
-  const e=S[i].bars[at].c,pivot=(p.h+p.l+p.c)/3;
-  const avg=(S.slice(i-8,i).reduce((a,s)=>a+s.c,0)+e)/9;
-  const up=(!o.sma||e>avg)&&(!o.piv||e>pivot),dn=(!o.sma||e<avg)&&(!o.piv||e<pivot);
-  const side=up&&o.dir!=='short'?1:dn&&o.dir!=='long'?-1:0;
-  const dist=(p.h-p.l)*o.stop;
-  return {side,at,date:S[i].k,entry:e,dist,sl:e-side*dist,tp:e+side*dist*o.rr,pivot,avg};
-}
-const text=s=>!s.side?'No trade for '+s.date+'. Price is not aligned with the filters.':
- (s.side>0?'BUY':'SELL')+' XAUUSD ('+s.date+')\nEntry '+s.entry.toFixed(2)+'\nStop loss '+s.sl.toFixed(2)+'\nTake profit '+s.tp.toFixed(2)+'\nClose at noon New York if neither is hit.';
-async function push(topic,body){
-  const r=await fetch('https://ntfy.sh/'+encodeURIComponent(topic),{method:'POST',body,headers:{Title:'Gold Pivot Lab',Priority:'high'}});
-  if(!r.ok)throw Error('Alert failed: '+r.status);
-}
-/*CORE*/
-const $=id=>document.getElementById(id);
-const say=t=>$('msg').textContent=t;
-for(const id of ['key','topic']){
-  try{$(id).value=localStorage.getItem(id)||''}catch(e){}
-  $(id).onchange=()=>{try{localStorage.setItem(id,$(id).value.trim())}catch(e){}};
-}
-const opts=()=>({dir:$('dir').value,stop:$('stop').value/100,rr:+$('rr').value,sma:$('sma').checked,piv:$('piv').checked});
-function backtest(bars){
-  const S=sessions(bars),o=opts(),cost=+$('cost').value,T=[];
-  const from=fmt(ms(nyNow())-$('years').value*365*864e5).slice(0,10);
-  S.forEach((s,i)=>{
-    const g=signal(S,i,o);
-    if(!g||!g.side||!g.dist||g.date<from)return;
-    let x,why;
-    for(const b of s.bars.slice(g.at+1)){
-      if(b.t.slice(0,10)===s.k&&b.t.slice(11,13)>='12'){x=b.o;why='noon';break}
-      const long=g.side>0;
-      if(long?b.l<=g.sl:b.h>=g.sl){x=long?Math.min(b.o,g.sl):Math.max(b.o,g.sl);why='stop';break}
-      if(long?b.h>=g.tp:b.l<=g.tp){x=g.tp;why='target';break}
-    }
-    if(why===undefined){if(i===S.length-1)return;x=s.c;why='session end'}
-    T.push({...g,x,why,r:(g.side*(x-g.entry)-cost)/g.dist});
+function hourly(M){
+  const H=[];
+  M.forEach((b,i)=>{
+    const k=b.t.slice(0,13);let x=H[H.length-1];
+    if(!x||x.k!==k){x={k,o:b.o,h:b.h,l:b.l};H.push(x)}
+    x.h=Math.max(x.h,b.h);x.l=Math.min(x.l,b.l);x.c=b.c;x.last=i;
   });
-  show(T,S);
+  if(H.length&&ms(H[H.length-1].k+':00:00')+36e5>nyNow())H.pop();
+  let e=H.length?H[0].c:0,d=e;
+  for(const x of H){e+=(x.c-e)*2/21;d+=(x.c-d)*2/481;x.ema=e;x.day=d}
+  return H;
 }
-function show(T,S){
-  if(!T.length){$('out').innerHTML='';return say('No trades. Check the data range and filters.')}
-  let eq=10000,peak=eq,dd=0;const curve=[eq];
-  for(const t of T){eq*=1+t.r*$('risk').value/100;peak=Math.max(peak,eq);dd=Math.max(dd,1-eq/peak);curve.push(eq)}
-  const sum=a=>a.reduce((n,t)=>n+t.r,0),win=T.filter(t=>t.r>0),loss=T.filter(t=>t.r<=0);
-  const side=n=>{const a=T.filter(t=>t.side===n);return a.length+' trades, '+sum(a).toFixed(1)+'R'};
-  const lo=Math.min(...curve),hi=Math.max(...curve);
-  const pts=curve.map((v,i)=>(i/(curve.length-1)*600)+','+(170-(v-lo)/(hi-lo||1)*160)).join(' ');
-  const card=(k,v)=>'<div class="c">'+k+'<b>'+v+'</b></div>';
-  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Buys',side(1))+card('Sells',side(-1))+card('Exits: target / stop / noon',['target','stop','noon'].map(w=>T.filter(t=>t.why===w).length).join(' / '))+'</div><h2>By year</h2><div class="g">'+[...new Set(T.map(t=>t.date.slice(0,4)))].map(y=>{const a=T.filter(t=>t.date.startsWith(y));return card(y,a.length+' trades, '+sum(a).toFixed(1)+'R')}).join('')+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Every trade</h2><div class="w"><table><tr><th>Date<th>Side<th>Entry<th>Stop<th>Target<th>Exit<th>How<th>R</tr>'+T.slice().reverse().map(t=>'<tr><td>'+t.date+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp,t.x].map(n=>'<td>'+n.toFixed(2)).join('')+'<td>'+t.why+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
-  say('Data: '+S[0].k+' to '+S[S.length-1].k+'. Swap fees are not included.');
+function side(H,i){
+  const c=H[i],p=H[i-1],r=c.h-c.l,w=$('wick').value/100;
+  if(!p||r<=0)return 0;
+  const doji=Math.abs(c.c-c.o)<=r*0.1,f=$('htf').checked;
+  if(c.c<c.ema&&p.c>p.o&&(c.c<c.o||doji)&&c.h-Math.max(c.o,c.c)>=r*w&&(!f||c.c<c.day))return -1;
+  if(c.c>c.ema&&p.c<p.o&&(c.c>c.o||doji)&&Math.min(c.o,c.c)-c.l>=r*w&&(!f||c.c>c.day))return 1;
+  return 0;
 }
-async function guard(f){try{await f()}catch(e){say(e.message);$('ticket').textContent=e.message}}
-const cache={};
-$('run').onclick=()=>guard(async()=>{
-  const y=$('years').value;
-  say('Loading gold candles…');
-  $('run').disabled=true;
-  try{
-    cache[y]=cache[y]||await fetchBars($('key').value.trim(),fmt(ms(nyNow())-(y*365+30)*864e5).slice(0,10),say);
-    backtest(cache[y]);
-  }finally{$('run').disabled=false}
-});
-$('csv').onchange=e=>guard(async()=>{
-  const rows=(await e.target.files[0].text()).trim().split(/\r?\n/);
-  const bars=[];
-  for(const row of rows){
-    let p=row.split(/[,;\t]/);
-    if(/^\d{2}:\d{2}/.test(p[1]))p=[p[0]+' '+p[1],...p.slice(2)];
-    const t=ms(p[0].replace(/\./g,'-'))+$('shift').value*36e5;
-    if(t&&p.length>4)bars.push({t:fmt(t),o:+p[1],h:+p[2],l:+p[3],c:+p[4]});
+function backtest(M){
+  const H=hourly(M),T=[],dist=$('stop').value*1e-4,rr=+$('rr').value,cost=$('cost').value*1e-4;
+  const from=fmt(nyNow()-$('years').value*365*864e5);
+  let busy=-1;
+  for(let i=20;i<H.length;i++){
+    const s=side(H,i),at=H[i].last;
+    if(!s||H[i].k<from.slice(0,13)||at<busy)continue;
+    const entry=H[i].c,sl=entry-s*dist,tp=entry+s*dist*rr;
+    for(let j=at+1;j<M.length;j++){
+      const b=M[j];let x;
+      if(s>0?b.l<=sl:b.h>=sl)x=s>0?Math.min(b.o,sl):Math.max(b.o,sl);
+      else if(s>0?b.h>=tp:b.l<=tp)x=tp;
+      if(x!==undefined){T.push({date:H[i].k+':00',side:s,entry,sl,tp,r:(s*(x-entry)-cost)/dist});busy=j;break}
+    }
   }
-  backtest(bars.sort((a,b)=>a.t<b.t?-1:1));
-});
+  if(!T.length){$('out').innerHTML='';return say('No trades found.')}
+  let eq=1e4,peak=eq,dd=0;const curve=[eq];
+  for(const t of T){eq*=1+t.r*$('risk').value/100;peak=Math.max(peak,eq);dd=Math.max(dd,1-eq/peak);curve.push(eq)}
+  const sum=a=>a.reduce((n,t)=>n+t.r,0),info=a=>a.length+' trades, '+sum(a).toFixed(1)+'R';
+  const win=T.filter(t=>t.r>0),loss=T.filter(t=>t.r<=0),card=(k,v)=>'<div class="c">'+k+'<b>'+v+'</b></div>';
+  const lo=Math.min(...curve),hi=Math.max(...curve),pts=curve.map((v,i)=>(i/(curve.length-1)*600)+','+(170-(v-lo)/(hi-lo||1)*160)).join(' ');
+  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Total',info(T))+card('Buys',info(T.filter(t=>t.side>0)))+card('Sells',info(T.filter(t=>t.side<0)))+[...new Set(T.map(t=>t.date.slice(0,4)))].map(y=>card(y,info(T.filter(t=>t.date.startsWith(y))))).join('')+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Last 200 trades (New York time)</h2><div class="w"><table><tr><th>Signal hour<th>Side<th>Entry<th>Stop<th>Target<th>R</tr>'+T.slice(-200).reverse().map(t=>'<tr><td>'+t.date+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp].map(n=>'<td>'+n.toFixed(5)).join('')+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
+  say('Data: '+M[0].t.slice(0,10)+' to '+M[M.length-1].t.slice(0,10)+'.');
+}
+async function guard(f){$('run').disabled=$('live').disabled=true;try{await f()}catch(e){say(e.message)}$('run').disabled=$('live').disabled=false}
+$('run').onclick=()=>guard(async()=>backtest(await load($('years').value*365+40)));
 $('live').onclick=()=>guard(async()=>{
-  $('ticket').textContent='Checking…';
-  const S=sessions(await fetchBars($('key').value.trim(),fmt(ms(nyNow())-25*864e5).slice(0,10)));
-  const g=signal(S,S.length-1,opts());
-  $('ticket').textContent=g&&g.date===keyOf(nyNow())?text(g)+(ms(nyNow())-ms(S[S.length-1].bars[g.at].t)>36e5?'\nOld signal: entry time has passed. Do not enter now.':''):'Today’s signal is not ready. It appears after 6:45 pm New York, Sunday to Thursday.';
-});
-$('test').onclick=()=>guard(async()=>{
-  await push($('topic').value.trim(),'Test alert. Your phone is connected.');
-  $('ticket').textContent='Test alert sent.';
+  const H=hourly(await load(45)),i=H.length-1,s=side(H,i),c=H[i],d=$('stop').value*1e-4;
+  say(!s?'No setup on the '+c.k+':00 New York candle.':(s>0?'BUY':'SELL')+' EURUSD, '+c.k+':00 candle. Entry '+c.c.toFixed(5)+', stop '+(c.c-s*d).toFixed(5)+', target '+(c.c+s*d*$('rr').value).toFixed(5)+(nyNow()-ms(c.k+':00:00')>39e5?' (old: do not enter now)':''));
 });
 </script></body></html>
