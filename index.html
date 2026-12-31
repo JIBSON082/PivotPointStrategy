@@ -1,1 +1,158 @@
 
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gold Pivot Lab</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f0;--card:#fff;--ink:#14252b;--mute:#5b6d72;--gold:#a87b12;--up:#17795a;--dn:#b53a36}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1b20;--card:#16282f;--ink:#e8efee;--mute:#93a7ab;--gold:#e0b44c;--up:#4cc79c;--dn:#f0807a}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:16px;max-width:720px;margin:auto}
+h1{font:700 30px Georgia,serif;color:var(--gold);margin:0}h2{font:700 19px Georgia,serif;margin:24px 0 8px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+label{font-size:13px;color:var(--mute);display:block}
+input,select,button{font:inherit;width:100%;box-sizing:border-box;padding:9px;border-radius:6px;border:1px solid var(--mute);background:var(--card);color:var(--ink)}
+input[type=checkbox]{width:auto}
+button{background:var(--gold);color:var(--bg);border:0;font-weight:700;margin-top:10px}
+.c{background:var(--card);padding:10px;border-radius:6px}.c b{display:block;font-size:20px}
+#ticket{border-left:5px solid var(--gold);white-space:pre-line;margin-top:10px}
+.w{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}td,th{padding:5px;text-align:right;border-bottom:1px solid #8884}
+svg{width:100%;height:180px;background:var(--card)}
+</style></head><body>
+<h1>Gold Pivot Lab</h1>
+<p>XAUUSD 15-minute pivot strategy. Enter 6:45 pm New York, exit by noon.</p>
+<div class="g">
+<label>Twelve Data API key<input id="key" type="password"></label>
+<label>ntfy topic (keep it secret)<input id="topic"></label>
+<label>Direction<select id="dir"><option value="both">Buys and sells</option><option value="long">Buys only</option><option value="short">Sells only</option></select></label>
+<label>Stop, % of previous range<input id="stop" type="number" value="55"></label>
+<label>Target, × stop<input id="rr" type="number" value="3" step="0.5"></label>
+<label>Risk per trade, %<input id="risk" type="number" value="0.5" step="0.25"></label>
+<label>Spread and costs, $<input id="cost" type="number" value="0.4" step="0.1"></label>
+</div>
+<label><input id="sma" type="checkbox" checked> 9-day SMA filter</label>
+<label><input id="piv" type="checkbox" checked> Pivot filter</label>
+<button id="run">Backtest last 12 months</button>
+<label>Or load a CSV instead (time, open, high, low, close)<input id="csv" type="file" accept=".csv,.txt"></label>
+<label>Hours to add to CSV times to get New York time<input id="shift" type="number" value="0"></label>
+<p id="msg" role="status"></p>
+<div id="out"></div>
+<h2>Today’s setup and alerts</h2>
+<button id="live">Check today’s signal</button>
+<button id="test">Send test alert to phone</button>
+<div id="ticket" class="c">No signal checked yet.</div>
+<script>
+/*CORE*/
+const ms=s=>Date.parse(s.replace(' ','T')+'Z');
+const fmt=t=>new Date(t).toISOString().slice(0,19).replace('T',' ');
+const nyNow=()=>new Date().toLocaleString('sv-SE',{timeZone:'America/New_York'});
+const keyOf=t=>fmt(ms(t)+252e5).slice(0,10);
+async function fetchBars(key,since,note){
+  let all=new Map(),end='';
+  for(let n=0;n<7;n++){
+    const u='https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=5000&timezone=America/New_York&apikey='+encodeURIComponent(key)+(end?'&end_date='+encodeURIComponent(end):'');
+    const d=await (await fetch(u)).json();
+    if(!d.values)throw Error(d.message||'No data returned');
+    const size=all.size;
+    for(const v of d.values)all.set(v.datetime,{t:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close});
+    end=d.values[d.values.length-1].datetime;
+    if(note)note('Loaded '+all.size+' candles…');
+    if(end.slice(0,10)<=since||all.size===size)break;
+  }
+  const now=ms(nyNow());
+  return [...all.values()].filter(b=>ms(b.t)+9e5<=now).sort((a,b)=>a.t<b.t?-1:1);
+}
+function sessions(bars){
+  const S=[];
+  for(const b of bars){
+    if(b.t.slice(11,13)==='17')continue;
+    const k=keyOf(b.t);
+    let s=S[S.length-1];
+    if(!s||s.k!==k){s={k,h:b.h,l:b.l,bars:[]};S.push(s)}
+    s.h=Math.max(s.h,b.h);s.l=Math.min(s.l,b.l);s.c=b.c;s.bars.push(b);
+  }
+  return S.filter((s,i)=>s.bars.length>=20||i===S.length-1);
+}
+function signal(S,i,o){
+  if(i<8)return null;
+  const p=S[i-1],at=S[i].bars.findIndex(b=>b.t.slice(11,16)==='18:30');
+  if(at<0)return null;
+  const e=S[i].bars[at].c,pivot=(p.h+p.l+p.c)/3;
+  const avg=(S.slice(i-8,i).reduce((a,s)=>a+s.c,0)+e)/9;
+  const up=(!o.sma||e>avg)&&(!o.piv||e>pivot),dn=(!o.sma||e<avg)&&(!o.piv||e<pivot);
+  const side=up&&o.dir!=='short'?1:dn&&o.dir!=='long'?-1:0;
+  const dist=(p.h-p.l)*o.stop;
+  return {side,at,date:S[i].k,entry:e,dist,sl:e-side*dist,tp:e+side*dist*o.rr,pivot,avg};
+}
+const text=s=>!s.side?'No trade for '+s.date+'. Price is not aligned with the filters.':
+ (s.side>0?'BUY':'SELL')+' XAUUSD ('+s.date+')\nEntry '+s.entry.toFixed(2)+'\nStop loss '+s.sl.toFixed(2)+'\nTake profit '+s.tp.toFixed(2)+'\nClose at noon New York if neither is hit.';
+async function push(topic,body){
+  const r=await fetch('https://ntfy.sh/'+encodeURIComponent(topic),{method:'POST',body,headers:{Title:'Gold Pivot Lab',Priority:'high'}});
+  if(!r.ok)throw Error('Alert failed: '+r.status);
+}
+/*CORE*/
+const $=id=>document.getElementById(id);
+const say=t=>$('msg').textContent=t;
+for(const id of ['key','topic']){
+  try{$(id).value=localStorage.getItem(id)||''}catch(e){}
+  $(id).onchange=()=>{try{localStorage.setItem(id,$(id).value.trim())}catch(e){}};
+}
+const opts=()=>({dir:$('dir').value,stop:$('stop').value/100,rr:+$('rr').value,sma:$('sma').checked,piv:$('piv').checked});
+function backtest(bars){
+  const S=sessions(bars),o=opts(),cost=+$('cost').value,T=[];
+  const from=fmt(ms(nyNow())-365*864e5).slice(0,10);
+  S.forEach((s,i)=>{
+    const g=signal(S,i,o);
+    if(!g||!g.side||!g.dist||g.date<from)return;
+    let x,why;
+    for(const b of s.bars.slice(g.at+1)){
+      if(b.t.slice(0,10)===s.k&&b.t.slice(11,13)>='12'){x=b.o;why='noon';break}
+      const long=g.side>0;
+      if(long?b.l<=g.sl:b.h>=g.sl){x=long?Math.min(b.o,g.sl):Math.max(b.o,g.sl);why='stop';break}
+      if(long?b.h>=g.tp:b.l<=g.tp){x=g.tp;why='target';break}
+    }
+    if(why===undefined){if(i===S.length-1)return;x=s.c;why='session end'}
+    T.push({...g,x,why,r:(g.side*(x-g.entry)-cost)/g.dist});
+  });
+  show(T,S);
+}
+function show(T,S){
+  if(!T.length){$('out').innerHTML='';return say('No trades. Check the data range and filters.')}
+  let eq=10000,peak=eq,dd=0;const curve=[eq];
+  for(const t of T){eq*=1+t.r*$('risk').value/100;peak=Math.max(peak,eq);dd=Math.max(dd,1-eq/peak);curve.push(eq)}
+  const sum=a=>a.reduce((n,t)=>n+t.r,0),win=T.filter(t=>t.r>0),loss=T.filter(t=>t.r<=0);
+  const side=n=>{const a=T.filter(t=>t.side===n);return a.length+' trades, '+sum(a).toFixed(1)+'R'};
+  const lo=Math.min(...curve),hi=Math.max(...curve);
+  const pts=curve.map((v,i)=>(i/(curve.length-1)*600)+','+(170-(v-lo)/(hi-lo||1)*160)).join(' ');
+  const card=(k,v)=>'<div class="c">'+k+'<b>'+v+'</b></div>';
+  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Buys',side(1))+card('Sells',side(-1))+card('Exits: target / stop / noon',['target','stop','noon'].map(w=>T.filter(t=>t.why===w).length).join(' / '))+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Every trade</h2><div class="w"><table><tr><th>Date<th>Side<th>Entry<th>Stop<th>Target<th>Exit<th>How<th>R</tr>'+T.slice().reverse().map(t=>'<tr><td>'+t.date+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp,t.x].map(n=>'<td>'+n.toFixed(2)).join('')+'<td>'+t.why+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
+  say('Data: '+S[0].k+' to '+S[S.length-1].k+'. Swap fees are not included.');
+}
+async function guard(f){try{await f()}catch(e){say(e.message);$('ticket').textContent=e.message}}
+let cache;
+$('run').onclick=()=>guard(async()=>{
+  say('Loading a year of gold candles…');
+  cache=cache||await fetchBars($('key').value.trim(),fmt(ms(nyNow())-395*864e5).slice(0,10),say);
+  backtest(cache);
+});
+$('csv').onchange=e=>guard(async()=>{
+  const rows=(await e.target.files[0].text()).trim().split(/\r?\n/);
+  const bars=[];
+  for(const row of rows){
+    let p=row.split(/[,;\t]/);
+    if(/^\d{2}:\d{2}/.test(p[1]))p=[p[0]+' '+p[1],...p.slice(2)];
+    const t=ms(p[0].replace(/\./g,'-'))+$('shift').value*36e5;
+    if(t&&p.length>4)bars.push({t:fmt(t),o:+p[1],h:+p[2],l:+p[3],c:+p[4]});
+  }
+  backtest(bars.sort((a,b)=>a.t<b.t?-1:1));
+});
+$('live').onclick=()=>guard(async()=>{
+  $('ticket').textContent='Checking…';
+  const S=sessions(await fetchBars($('key').value.trim(),fmt(ms(nyNow())-25*864e5).slice(0,10)));
+  const g=signal(S,S.length-1,opts());
+  $('ticket').textContent=g&&g.date===keyOf(nyNow())?text(g):'Today’s signal is not ready. It appears after 6:45 pm New York, Sunday to Thursday.';
+});
+$('test').onclick=()=>guard(async()=>{
+  await push($('topic').value.trim(),'Test alert. Your phone is connected.');
+  $('ticket').textContent='Test alert sent.';
+});
+</script></body></html>
