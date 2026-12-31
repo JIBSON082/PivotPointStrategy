@@ -30,7 +30,8 @@ svg{width:100%;height:180px;background:var(--card)}
 </div>
 <label><input id="sma" type="checkbox" checked> 9-day SMA filter</label>
 <label><input id="piv" type="checkbox" checked> Pivot filter</label>
-<button id="run">Backtest last 12 months</button>
+<label>Period<select id="years"><option value="1">Last 1 year</option><option value="2">Last 2 years</option><option value="3" selected>Last 3 years</option></select></label>
+<button id="run">Run backtest</button>
 <label>Or load a CSV instead (time, open, high, low, close)<input id="csv" type="file" accept=".csv,.txt"></label>
 <label>Hours to add to CSV times to get New York time<input id="shift" type="number" value="0"></label>
 <p id="msg" role="status"></p>
@@ -47,10 +48,11 @@ const nyNow=()=>new Date().toLocaleString('sv-SE',{timeZone:'America/New_York'})
 const keyOf=t=>fmt(ms(t)+252e5).slice(0,10);
 async function fetchBars(key,since,note){
   let all=new Map(),end='';
-  for(let n=0;n<7;n++){
+  for(let n=0;n<30;n++){
     const u='https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=5000&timezone=America/New_York&apikey='+encodeURIComponent(key)+(end?'&end_date='+encodeURIComponent(end):'');
     const d=await (await fetch(u)).json();
-    if(!d.values)throw Error(d.message||'No data returned');
+    if(d.code===429&&!/day/i.test(d.message)){if(note)note('Free plan limit reached. Waiting one minute, keep this page open…');await new Promise(r=>setTimeout(r,61e3));continue}
+    if(!d.values){if(all.size&&d.code!==429)break;throw Error(d.message||'No data returned')}
     const size=all.size;
     for(const v of d.values)all.set(v.datetime,{t:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close});
     end=d.values[d.values.length-1].datetime;
@@ -99,7 +101,7 @@ for(const id of ['key','topic']){
 const opts=()=>({dir:$('dir').value,stop:$('stop').value/100,rr:+$('rr').value,sma:$('sma').checked,piv:$('piv').checked});
 function backtest(bars){
   const S=sessions(bars),o=opts(),cost=+$('cost').value,T=[];
-  const from=fmt(ms(nyNow())-365*864e5).slice(0,10);
+  const from=fmt(ms(nyNow())-$('years').value*365*864e5).slice(0,10);
   S.forEach((s,i)=>{
     const g=signal(S,i,o);
     if(!g||!g.side||!g.dist||g.date<from)return;
@@ -124,15 +126,19 @@ function show(T,S){
   const lo=Math.min(...curve),hi=Math.max(...curve);
   const pts=curve.map((v,i)=>(i/(curve.length-1)*600)+','+(170-(v-lo)/(hi-lo||1)*160)).join(' ');
   const card=(k,v)=>'<div class="c">'+k+'<b>'+v+'</b></div>';
-  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Buys',side(1))+card('Sells',side(-1))+card('Exits: target / stop / noon',['target','stop','noon'].map(w=>T.filter(t=>t.why===w).length).join(' / '))+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Every trade</h2><div class="w"><table><tr><th>Date<th>Side<th>Entry<th>Stop<th>Target<th>Exit<th>How<th>R</tr>'+T.slice().reverse().map(t=>'<tr><td>'+t.date+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp,t.x].map(n=>'<td>'+n.toFixed(2)).join('')+'<td>'+t.why+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
+  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Buys',side(1))+card('Sells',side(-1))+card('Exits: target / stop / noon',['target','stop','noon'].map(w=>T.filter(t=>t.why===w).length).join(' / '))+'</div><h2>By year</h2><div class="g">'+[...new Set(T.map(t=>t.date.slice(0,4)))].map(y=>{const a=T.filter(t=>t.date.startsWith(y));return card(y,a.length+' trades, '+sum(a).toFixed(1)+'R')}).join('')+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Every trade</h2><div class="w"><table><tr><th>Date<th>Side<th>Entry<th>Stop<th>Target<th>Exit<th>How<th>R</tr>'+T.slice().reverse().map(t=>'<tr><td>'+t.date+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp,t.x].map(n=>'<td>'+n.toFixed(2)).join('')+'<td>'+t.why+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
   say('Data: '+S[0].k+' to '+S[S.length-1].k+'. Swap fees are not included.');
 }
 async function guard(f){try{await f()}catch(e){say(e.message);$('ticket').textContent=e.message}}
-let cache;
+const cache={};
 $('run').onclick=()=>guard(async()=>{
-  say('Loading a year of gold candles…');
-  cache=cache||await fetchBars($('key').value.trim(),fmt(ms(nyNow())-395*864e5).slice(0,10),say);
-  backtest(cache);
+  const y=$('years').value;
+  say('Loading gold candles…');
+  $('run').disabled=true;
+  try{
+    cache[y]=cache[y]||await fetchBars($('key').value.trim(),fmt(ms(nyNow())-(y*365+30)*864e5).slice(0,10),say);
+    backtest(cache[y]);
+  }finally{$('run').disabled=false}
 });
 $('csv').onchange=e=>guard(async()=>{
   const rows=(await e.target.files[0].text()).trim().split(/\r?\n/);
