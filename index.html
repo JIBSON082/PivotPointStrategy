@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bitcoin MA Lab</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EURUSD 20 EMA Lab</title>
 <style>
 :root{color-scheme:light dark;--bg:#eef1f0;--card:#fff;--ink:#14252b;--mute:#5b6d72;--gold:#a87b12;--up:#17795a;--dn:#b53a36}
 @media(prefers-color-scheme:dark){:root{--bg:#0e1b20;--card:#16282f;--ink:#e8efee;--mute:#93a7ab;--gold:#e0b44c;--up:#4cc79c;--dn:#f0807a}}
@@ -16,74 +16,75 @@ button{background:var(--gold);color:var(--bg);border:0;font-weight:700;margin-to
 svg{width:100%;height:180px;background:var(--card)}
 nav{display:flex;gap:8px;margin-bottom:12px}nav a{flex:1;text-align:center;padding:8px;border:1px solid var(--gold);border-radius:6px;color:var(--ink);text-decoration:none}nav a[aria-current]{background:var(--gold);color:var(--bg)}
 </style></head><body>
-<nav><a href="index.html">Gold pivot</a><a href="forex.html">EURUSD 20 EMA</a><a href="btc.html" aria-current="page">Bitcoin MA</a></nav>
-<h1>Bitcoin MA Lab</h1>
-<p>BTCUSDT 15-minute. Enter when a candle closes across the moving average. Stop at the previous swing.</p>
+<nav><a href="index.html">Gold pivot</a><a href="forex.html" aria-current="page">EURUSD 20 EMA</a><a href="btc.html">Bitcoin MA</a></nav>
+<h1>EURUSD 20 EMA Lab</h1>
+<p>1-hour rejection candle in line with the 20 EMA. Exits are checked on 5-minute candles.</p>
 <div class="g">
+<label>Twelve Data API key<input id="key" type="password"></label>
 <label>Period<select id="years"><option value="1">Last 1 year</option><option value="2">Last 2 years</option><option value="3">Last 3 years</option></select></label>
-<label>Moving average length<input id="len" type="number" value="150"></label>
-<label>Target, × stop<input id="rr" type="number" value="2" step="0.5"></label>
-<label>Candles each side of a swing<input id="sw" type="number" value="3"></label>
-<label>Fees and spread, % round trip<input id="cost" type="number" value="0.1" step="0.01"></label>
+<label>Stop, pips<input id="stop" type="number" value="5"></label>
+<label>Target, × stop<select id="rr"><option>1</option><option>2</option><option>3</option></select></label>
+<label>Spread and commission, pips<input id="cost" type="number" value="1" step="0.1"></label>
+<label>Minimum wick, % of candle<input id="wick" type="number" value="50"></label>
 <label>Risk per trade, %<input id="risk" type="number" value="0.5" step="0.25"></label>
-<label>ntfy topic<input id="topic"></label>
 </div>
-<label><input id="sess" type="checkbox" checked> Only London–New York overlap (8 am to noon New York)</label>
+<label><input id="htf" type="checkbox"> Also follow the daily trend</label>
 <button id="run">Run backtest</button>
-<button id="live">Check for a signal now</button>
-<label><input id="watch" type="checkbox"> Alert my phone while this page stays open</label>
+<button id="live">Check the last closed hour</button>
 <p id="msg" role="status"></p><div id="out"></div>
 <script>
 const $=id=>document.getElementById(id),say=t=>$('msg').textContent=t;
-try{$('topic').value=localStorage.getItem('topic')||''}catch(e){}
-$('topic').onchange=()=>{try{localStorage.setItem('topic',$('topic').value.trim())}catch(e){}};
-const when=t=>new Date(t).toLocaleString('sv-SE',{timeZone:'America/New_York'}).slice(0,16);
+const ms=s=>Date.parse(s.replace(' ','T')+'Z'),fmt=t=>new Date(t).toISOString().slice(0,19).replace('T',' ');
+const nyNow=()=>ms(new Date().toLocaleString('sv-SE',{timeZone:'America/New_York'}));
+try{$('key').value=localStorage.getItem('key')||''}catch(e){}
+$('key').onchange=()=>{try{localStorage.setItem('key',$('key').value.trim())}catch(e){}};
 async function load(days){
-  const B=[],now=Date.now();let start=now-days*864e5;
-  while(start<now){
-    const r=await fetch('https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=15m&limit=1000&startTime='+Math.floor(start));
-    if(!r.ok)throw Error('Binance data error '+r.status);
-    const d=await r.json();
-    if(!d.length)break;
-    for(const k of d)if(k[6]<now)B.push({t:k[0],end:k[6]+1,o:+k[1],h:+k[2],l:+k[3],c:+k[4]});
-    start=d[d.length-1][0]+9e5;
-    say('Loaded '+B.length+' candles…');
+  const all=new Map(),since=fmt(nyNow()-days*864e5);let end='';
+  for(let n=0;n<80;n++){
+    const d=await (await fetch('https://api.twelvedata.com/time_series?symbol=EUR/USD&interval=5min&outputsize=5000&timezone=America/New_York&apikey='+encodeURIComponent($('key').value.trim())+(end?'&end_date='+encodeURIComponent(end):''))).json();
+    if(d.code===429&&!/day/i.test(d.message)){say('Free plan limit reached. Waiting one minute, keep this page open…');await new Promise(r=>setTimeout(r,61e3));continue}
+    if(!d.values){if(all.size&&d.code!==429)break;throw Error(d.message||'No data returned')}
+    const size=all.size;
+    for(const v of d.values)all.set(v.datetime,{t:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close});
+    end=d.values[d.values.length-1].datetime;
+    say('Loaded '+all.size+' candles, back to '+end.slice(0,10)+'…');
+    if(end<=since||all.size===size)break;
   }
-  return B;
+  return [...all.values()].filter(b=>{const d=new Date(ms(b.t)),w=d.getUTCDay(),h=d.getUTCHours();return w!==6&&!(w===5&&h>=17)&&!(w===0&&h<17)&&ms(b.t)+3e5<=nyNow()}).sort((a,b)=>a.t<b.t?-1:1);
 }
-function signals(B){
-  const n=+$('len').value,w=+$('sw').value,rr=+$('rr').value,S=[];
-  let sum=0,prev,low=[],high=[];
-  B.forEach((b,i)=>{
-    sum+=b.c;if(i>=n)sum-=B[i-n].c;
-    const m=i>=w*2?i-w:-1;
-    if(m>=0){
-      const a=B.slice(m-w,i+1);
-      if(a.every(x=>x.l>=B[m].l))low.push(B[m].l);
-      if(a.every(x=>x.h<=B[m].h))high.push(B[m].h);
-    }
-    if(i<n-1)return;
-    const above=b.c>sum/n,side=above?1:-1,crossed=prev!==undefined&&above!==prev;
-    prev=above;
-    if(!crossed)return;
-    if($('sess').checked){const h=+when(b.end).slice(11,13);if(h<8||h>=12)return}
-    const sl=side>0?low.findLast(v=>v<b.c):high.findLast(v=>v>b.c);
-    if(sl===undefined)return;
-    S.push({i,side,entry:b.c,sl,tp:b.c+(b.c-sl)*rr,end:b.end});
+function hourly(M){
+  const H=[];
+  M.forEach((b,i)=>{
+    const k=b.t.slice(0,13);let x=H[H.length-1];
+    if(!x||x.k!==k){x={k,o:b.o,h:b.h,l:b.l};H.push(x)}
+    x.h=Math.max(x.h,b.h);x.l=Math.min(x.l,b.l);x.c=b.c;x.last=i;
   });
-  return S;
+  if(H.length&&ms(H[H.length-1].k+':00:00')+36e5>nyNow())H.pop();
+  let e=H.length?H[0].c:0,d=e;
+  for(const x of H){e+=(x.c-e)*2/21;d+=(x.c-d)*2/481;x.ema=e;x.day=d}
+  return H;
 }
-function backtest(B){
-  const T=[],cost=$('cost').value/100,from=Date.now()-$('years').value*365*864e5;
+function side(H,i){
+  const c=H[i],p=H[i-1],r=c.h-c.l,w=$('wick').value/100;
+  if(!p||r<=0)return 0;
+  const doji=Math.abs(c.c-c.o)<=r*0.1,f=$('htf').checked;
+  if(c.c<c.ema&&p.c>p.o&&(c.c<c.o||doji)&&c.h-Math.max(c.o,c.c)>=r*w&&(!f||c.c<c.day))return -1;
+  if(c.c>c.ema&&p.c<p.o&&(c.c>c.o||doji)&&Math.min(c.o,c.c)-c.l>=r*w&&(!f||c.c>c.day))return 1;
+  return 0;
+}
+function backtest(M){
+  const H=hourly(M),T=[],dist=$('stop').value*1e-4,rr=+$('rr').value,cost=$('cost').value*1e-4;
+  const from=fmt(nyNow()-$('years').value*365*864e5);
   let busy=-1;
-  for(const g of signals(B)){
-    if(g.end<from||g.i<busy)continue;
-    const long=g.side>0,dist=Math.abs(g.entry-g.sl);
-    for(let j=g.i+1;j<B.length;j++){
-      const b=B[j];let x;
-      if(long?b.l<=g.sl:b.h>=g.sl)x=long?Math.min(b.o,g.sl):Math.max(b.o,g.sl);
-      else if(long?b.h>=g.tp:b.l<=g.tp)x=g.tp;
-      if(x!==undefined){T.push({...g,r:(g.side*(x-g.entry)-g.entry*cost)/dist});busy=j;break}
+  for(let i=20;i<H.length;i++){
+    const s=side(H,i),at=H[i].last;
+    if(!s||H[i].k<from.slice(0,13)||at<busy)continue;
+    const entry=H[i].c,sl=entry-s*dist,tp=entry+s*dist*rr;
+    for(let j=at+1;j<M.length;j++){
+      const b=M[j];let x;
+      if(s>0?b.l<=sl:b.h>=sl)x=s>0?Math.min(b.o,sl):Math.max(b.o,sl);
+      else if(s>0?b.h>=tp:b.l<=tp)x=tp;
+      if(x!==undefined){T.push({date:H[i].k+':00',side:s,entry,sl,tp,r:(s*(x-entry)-cost)/dist});busy=j;break}
     }
   }
   if(!T.length){$('out').innerHTML='';return say('No trades found.')}
@@ -92,24 +93,13 @@ function backtest(B){
   const sum=a=>a.reduce((n,t)=>n+t.r,0),info=a=>a.length+' trades, '+sum(a).toFixed(1)+'R';
   const win=T.filter(t=>t.r>0),loss=T.filter(t=>t.r<=0),card=(k,v)=>'<div class="c">'+k+'<b>'+v+'</b></div>';
   const lo=Math.min(...curve),hi=Math.max(...curve),pts=curve.map((v,i)=>(i/(curve.length-1)*600)+','+(170-(v-lo)/(hi-lo||1)*160)).join(' ');
-  const yr=t=>when(t.end).slice(0,4);
-  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Total',info(T))+card('Buys',info(T.filter(t=>t.side>0)))+card('Sells',info(T.filter(t=>t.side<0)))+[...new Set(T.map(yr))].map(y=>card(y,info(T.filter(t=>yr(t)===y)))).join('')+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Last 200 trades (New York time)</h2><div class="w"><table><tr><th>Entry time<th>Side<th>Entry<th>Stop<th>Target<th>R</tr>'+T.slice(-200).reverse().map(t=>'<tr><td>'+when(t.end)+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp].map(v=>'<td>'+v.toFixed(0)).join('')+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
-  say('Finished.');
+  $('out').innerHTML='<h2>Results</h2><div class="g">'+card('$10,000 became','$'+Math.round(eq).toLocaleString())+card('Win rate',(100*win.length/T.length).toFixed(1)+'%')+card('Profit factor',loss.length?(sum(win)/-sum(loss)).toFixed(2):'no losses')+card('Max drawdown',(dd*100).toFixed(1)+'%')+card('Total',info(T))+card('Buys',info(T.filter(t=>t.side>0)))+card('Sells',info(T.filter(t=>t.side<0)))+[...new Set(T.map(t=>t.date.slice(0,4)))].map(y=>card(y,info(T.filter(t=>t.date.startsWith(y))))).join('')+'</div><svg viewBox="0 0 600 180" preserveAspectRatio="none" aria-label="Equity curve"><polyline fill="none" stroke="var(--gold)" stroke-width="2" points="'+pts+'"/></svg><h2>Last 200 trades (New York time)</h2><div class="w"><table><tr><th>Signal hour<th>Side<th>Entry<th>Stop<th>Target<th>R</tr>'+T.slice(-200).reverse().map(t=>'<tr><td>'+t.date+'<td>'+(t.side>0?'Buy':'Sell')+[t.entry,t.sl,t.tp].map(n=>'<td>'+n.toFixed(5)).join('')+'<td style="color:var(--'+(t.r>0?'up':'dn')+')">'+t.r.toFixed(2)).join('')+'</table></div>';
+  say('Data: '+M[0].t.slice(0,10)+' to '+M[M.length-1].t.slice(0,10)+'.');
 }
-let sent=0;
-async function check(){
-  const B=await load(20),g=signals(B).pop();
-  if(!g||g.i!==B.length-1)return say('No new signal on the last closed candle ('+when(B[B.length-1].end)+' New York).');
-  const text=(g.side>0?'BUY':'SELL')+' BTCUSDT\nEntry '+g.entry.toFixed(0)+'\nStop loss '+g.sl.toFixed(0)+'\nTake profit '+g.tp.toFixed(0);
-  say(text);
-  const topic=$('topic').value.trim();
-  if($('watch').checked&&topic&&sent!==g.end){
-    const r=await fetch('https://ntfy.sh/'+encodeURIComponent(topic),{method:'POST',body:text,headers:{Title:'Bitcoin MA Lab',Priority:'high'}});
-    if(r.ok)sent=g.end;
-  }
-}
-const guard=async f=>{try{await f()}catch(e){say(e.message)}};
-$('run').onclick=()=>guard(async()=>{$('run').disabled=true;try{backtest(await load($('years').value*365+10))}finally{$('run').disabled=false}});
-$('live').onclick=()=>guard(check);
-setInterval(()=>{if($('watch').checked)guard(check)},6e4);
+async function guard(f){$('run').disabled=$('live').disabled=true;try{await f()}catch(e){say(e.message)}$('run').disabled=$('live').disabled=false}
+$('run').onclick=()=>guard(async()=>backtest(await load($('years').value*365+40)));
+$('live').onclick=()=>guard(async()=>{
+  const H=hourly(await load(45)),i=H.length-1,s=side(H,i),c=H[i],d=$('stop').value*1e-4;
+  say(!s?'No setup on the '+c.k+':00 New York candle.':(s>0?'BUY':'SELL')+' EURUSD, '+c.k+':00 candle. Entry '+c.c.toFixed(5)+', stop '+(c.c-s*d).toFixed(5)+', target '+(c.c+s*d*$('rr').value).toFixed(5)+(nyNow()-ms(c.k+':00:00')>39e5?' (old: do not enter now)':''));
+});
 </script></body></html>
